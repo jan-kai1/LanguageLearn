@@ -11,6 +11,11 @@ _entries: dict[str, list[dict]] | None = None
 def _load() -> dict[str, list[dict]]:
     global _entries
     if _entries is None:
+        if not DATA_PATH.exists():
+            raise FileNotFoundError(
+                f"{DATA_PATH} not found. Run scripts/parse_cedict.py to generate it "
+                "(requires data/cedict_ts.u8 — see the Setup Sequence in CLAUDE.md)."
+            )
         with open(DATA_PATH, encoding="utf-8") as f:
             _entries = json.load(f)
     return _entries
