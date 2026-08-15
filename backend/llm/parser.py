@@ -24,7 +24,9 @@ part of a grammar pattern.
 - "grammar_patterns" should cover notable grammatical structures (particles, verb forms, \
 sentence patterns, etc.), each with a short explanation and every instance of that pattern \
 found in the passage, quoted exactly as it appears.
-- "grammar_patterns" should have the explanation in English, even if the passage is in Chinese or Japanese.\
+- - ALL "explanation" fields MUST be written in English only. \
+This is mandatory regardless of the input language. \
+Never use Chinese characters, Japanese characters, or any non-Latin script in explanations.
 - Return ONLY valid JSON matching the schema below. No preamble, no markdown code fences, \
 no commentary before or after the JSON.
 

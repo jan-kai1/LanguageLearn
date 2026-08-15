@@ -29,3 +29,17 @@ class ParseRequest(BaseModel):
 class ParseResponse(BaseModel):
     vocabulary: list[VocabItem]
     grammar_patterns: list[GrammarPoint]
+
+
+class LookupRequest(BaseModel):
+    word: str
+    language: Language
+
+
+class DictionaryEntry(BaseModel):
+    word: str
+    reading: str
+    pos: str
+    definitions: list[str]
+    examples: list[str]
+    source: Literal["cedict", "jmdict"]
