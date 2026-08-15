@@ -1,0 +1,10 @@
+fastapi
+uvicorn
+pydantic
+sqlmodel
+chromadb
+jieba
+fugashi
+python-dotenv
+fsrs
+requests

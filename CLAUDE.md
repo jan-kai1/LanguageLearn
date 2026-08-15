@@ -1,0 +1,317 @@
+# Language Learner App
+
+## Project Overview
+
+A language learning app that takes a passage of Chinese or Japanese text, extracts vocabulary and grammatical structures using a local LLM, looks up definitions via dictionary libraries, and generates flashcards with spaced repetition. Includes a sentence evaluation feature powered by the local LLM.
+
+The app is a deliberate learning exercise in local LLM serving, prompt engineering, tokenization, and RAG (used for example sentence retrieval, not definitions).
+
+---
+
+## What Each Piece Is
+
+**Ollama** — a tool that runs LLMs locally on your machine. It downloads a model (like Qwen2.5), loads it onto your GPU/CPU, and serves it at `http://localhost:11434` with an API you call just like any cloud LLM. No internet required at inference time, no API costs, full control over the model.
+
+**FastAPI** — a Python web framework. It's the plumbing between your React frontend and your LLM/dictionary logic. When React sends "parse this text", FastAPI receives the request, calls Qwen via Ollama, and returns results as JSON.
+
+**ChromaDB** — a vector database for semantic search. You embed text into vectors (numerical representations), store them in ChromaDB, then later query it with a new vector to find semantically similar stored entries. Used here for example sentence retrieval — not for definitions (those come from CC-CEDICT and JMdict directly).
+
+**CC-CEDICT** — an open-source Chinese-English dictionary with 120k+ entries. Downloaded once as a flat file, parsed into JSON, and queried in memory at O(1) speed. No embedding or RAG needed.
+
+**JMdict** — the Japanese equivalent of CC-CEDICT. ~200k entries covering kanji, kana, romaji, and English definitions. Same approach: parse once, query in memory.
+
+**jieba** — a Chinese word segmenter. Since Chinese text has no spaces between words, jieba splits a raw sentence into individual tokens before dictionary lookup.
+
+**fugashi** — a Japanese tokenizer (wrapper around MeCab). Does the same job as jieba but for Japanese, which mixes hiragana, katakana, and kanji in the same sentence.
+
+---
+
+## Stack
+
+| Layer | Technology |
+|---|---|
+| LLM serving | Ollama (local) — model: `qwen2.5:7b` |
+| Embeddings (RAG) | `nomic-embed-text` via Ollama |
+| Vector store (RAG) | ChromaDB (local, persistent) |
+| Backend | Python + FastAPI |
+| Frontend | React + Tailwind CSS |
+| Tokenizer (Chinese) | jieba |
+| Tokenizer (Japanese) | fugashi (MeCab wrapper) |
+| Dictionary (Chinese) | CC-CEDICT (JSON, in-memory) |
+| Dictionary (Japanese) | JMdict (JSON, in-memory) |
+| Storage | SQLite via SQLModel |
+| SRS algorithm | FSRS-5 via `fsrs` |
+
+---
+
+## Project Structure
+
+```
+language-learner/
+├── CLAUDE.md
+├── backend/
+│   ├── main.py                    # FastAPI app entry point
+│   ├── api/
+│   │   ├── parse.py               # POST /parse — text → vocab + grammar
+│   │   ├── dictionary.py          # POST /lookup — word → definition
+│   │   ├── flashcards.py          # GET/POST /flashcards — CRUD + SRS queue
+│   │   └── evaluate.py            # POST /evaluate — grade a user sentence
+│   ├── llm/
+│   │   ├── client.py              # Ollama API wrapper — only file that calls Ollama
+│   │   ├── parser.py              # Prompt: extract vocab + grammar from text
+│   │   └── evaluator.py           # Prompt: grade user sentence usage
+│   ├── rag/
+│   │   ├── ingest.py              # One-time: embed example sentences → ChromaDB
+│   │   ├── retriever.py           # Query ChromaDB for similar example sentences
+│   │   └── chroma_store.py        # ChromaDB client + collection management
+│   ├── tokenizer/
+│   │   ├── base.py                # Tokenizer interface: tokenize(text, lang) -> [str]
+│   │   ├── chinese.py             # jieba tokenizer
+│   │   └── japanese.py            # fugashi tokenizer
+│   ├── dictionary/
+│   │   ├── adapters.py            # Routes lookup(word, lang) to correct provider
+│   │   └── providers/
+│   │       ├── cedict.py          # CC-CEDICT lookup (zh)
+│   │       └── jmdict.py          # JMdict lookup (ja)
+│   ├── models/
+│   │   └── schemas.py             # Pydantic: VocabItem, GrammarPoint, Flashcard, EvalResult
+│   └── db/
+│       ├── database.py            # SQLite connection via SQLModel
+│       └── flashcard_store.py     # ORM models + FSRS scheduling logic
+├── frontend/
+│   ├── src/
+│   │   ├── App.jsx
+│   │   ├── pages/
+│   │   │   ├── Analyze.jsx        # Text input + grammar + vocab results
+│   │   │   └── Practice.jsx       # Flashcard deck + sentence evaluator
+│   │   └── components/
+│   │       ├── TextInput.jsx
+│   │       ├── LanguageSelector.jsx
+│   │       ├── GrammarPanel.jsx
+│   │       ├── VocabCard.jsx
+│   │       ├── FlashcardDeck.jsx
+│   │       └── SentenceEvaluator.jsx
+│   └── package.json
+├── data/
+│   ├── cedict_ts.u8               # Raw CC-CEDICT (download from cc-cedict.org)
+│   ├── cedict.json                # Parsed CC-CEDICT (generated by scripts/parse_cedict.py)
+│   ├── JMdict_e.gz                # Raw JMdict (download from jmdict.org)
+│   ├── jmdict.json                # Parsed JMdict (generated by scripts/parse_jmdict.py)
+│   └── chroma/                    # ChromaDB storage for example sentences (gitignored)
+└── scripts/
+    ├── parse_cedict.py            # One-time: cedict_ts.u8 → cedict.json
+    ├── parse_jmdict.py            # One-time: JMdict_e.gz → jmdict.json
+    └── ingest_examples.py         # One-time: embed example sentences → ChromaDB
+```
+
+---
+
+## Core Data Flow
+
+```
+1. User pastes text + selects language (zh | ja)
+         │
+         ▼
+2. POST /parse
+   → tokenizer splits text into words (jieba for zh, fugashi for ja)
+   → LLM (Qwen2.5 via Ollama) receives full text + token list, extracts:
+       - vocabulary: [{word, pos, difficulty, context_sentence}]
+       - grammar_patterns: [{pattern, explanation, instances[]}]
+   → Returns structured JSON
+         │
+         ├──► Each vocab word → POST /lookup
+         │    → adapters.py routes on lang:
+         │        zh → cedict.py (O(1) JSON lookup)
+         │        ja → jmdict.py (O(1) JSON lookup)
+         │    → returns: definition, pinyin/romaji, pos, examples
+         │
+         └──► Grammar patterns displayed with LLM explanation inline
+         │
+         ▼
+3. User saves vocab words → POST /flashcards
+   → Stored in SQLite with FSRS metadata
+         │
+         ▼
+4. Practice page: GET /flashcards?due=true
+   → Returns cards due today (FSRS scheduling)
+   → User rates recall: Again / Hard / Good / Easy
+   → FSRS calculates next review interval
+         │
+         ▼
+5. Sentence evaluator: POST /evaluate
+   → User writes a sentence using the target word
+   → LLM grades: grammar (0-3), word usage (0-3), naturalness (0-3)
+   → Returns scores + written correction + explanation
+```
+
+---
+
+## RAG: What It's Used For
+
+RAG is **not** used for dictionary definitions — CC-CEDICT and JMdict handle those directly and reliably.
+
+RAG is used for **example sentence retrieval**: finding real, contextually similar sentences from a corpus that use the target word. This gives learners richer, more natural usage examples than the dictionary entry alone.
+
+**Ingest (one-time):**
+- `scripts/ingest_examples.py` takes a corpus of example sentences (e.g. Tatoeba)
+- Each sentence is embedded with `nomic-embed-text` via Ollama
+- Stored in ChromaDB collection `example_sentences` with metadata: `word`, `lang`, `sentence`, `translation`
+
+**Retrieval (runtime):**
+- `rag/retriever.py` embeds the target word + context, queries ChromaDB top-k=3
+- Returned sentences are shown alongside the dictionary definition as usage examples
+
+---
+
+## LLM Configuration
+
+**Model:** `qwen2.5:7b` — strong Chinese and Japanese bilingual capability, good JSON instruction following
+**Embedding model:** `nomic-embed-text` — used only for RAG example sentence retrieval
+**Base URL:** `http://localhost:11434` (Ollama default)
+
+Pull models before first run:
+```bash
+ollama pull qwen2.5:7b
+ollama pull nomic-embed-text
+```
+
+All Ollama calls go through `backend/llm/client.py` only. Do not call Ollama from anywhere else.
+
+**JSON output rule:** Every LLM prompt must instruct the model to return only JSON, no preamble, no markdown fences. Always strip fences and wrap `json.loads()` in try/except before using the result.
+
+---
+
+## Dictionary Routing
+
+`dictionary/adapters.py` is the single entry point. It routes on `lang`:
+
+```python
+def lookup(word: str, lang: str) -> dict:
+    if lang == "zh":
+        return cedict.lookup(word)
+    elif lang == "ja":
+        return jmdict.lookup(word)
+    else:
+        raise ValueError(f"Unsupported language: {lang}")
+```
+
+Both providers expose the same return shape:
+```python
+{
+    "word": str,
+    "reading": str,          # pinyin for zh, romaji/kana for ja
+    "pos": str,              # part of speech
+    "definitions": [str],
+    "examples": [str],
+    "source": "cedict" | "jmdict"
+}
+```
+
+---
+
+## API Contracts
+
+All endpoints accept and return JSON. Schemas in `backend/models/schemas.py`.
+
+```
+POST /parse
+  body:    { text: string, language: "zh" | "ja" }
+  returns: { vocabulary: VocabItem[], grammar_patterns: GrammarPoint[] }
+
+POST /lookup
+  body:    { word: string, language: "zh" | "ja" }
+  returns: { word, reading, pos, definitions: string[], examples: string[], source }
+
+POST /flashcards
+  body:    { word: string, reading: string, definition: string, language: string, example: string }
+  returns: { id: string, created_at: string }
+
+GET /flashcards?due=true
+  returns: { cards: Flashcard[] }
+
+POST /flashcards/:id/review
+  body:    { rating: "again" | "hard" | "good" | "easy" }
+  returns: { next_review: string, interval_days: number }
+
+POST /evaluate
+  body:    { word: string, sentence: string, language: "zh" | "ja" }
+  returns: { scores: { grammar: int, word_usage: int, naturalness: int }, feedback: string, corrected: string }
+```
+
+---
+
+## Conventions
+
+- **Ollama calls:** Only in `backend/llm/client.py`. Never call Ollama directly from routes or dictionary code.
+- **Prompts:** Defined as `SYSTEM_PROMPT` and `USER_PROMPT_TEMPLATE` constants at the top of each `llm/` file. No prompt strings in route handlers.
+- **Schemas:** `models/schemas.py` is the single source of truth. Import from there everywhere.
+- **Tokenizer:** Always tokenize before passing to the LLM parser — include the token list in the prompt so the model knows word boundaries.
+- **Errors:** Return `{ error: string }` with appropriate HTTP status. Never let a failed LLM JSON parse crash the endpoint.
+- **Config:** `.env` file for all environment values (Ollama URL, ChromaDB path, SQLite path). Load with `python-dotenv`.
+- **Language codes:** Use `"zh"` for Chinese and `"ja"` for Japanese everywhere — in API bodies, prompt templates, and DB records.
+
+---
+
+## Setup Sequence (first time)
+
+```bash
+# 1. Start Ollama and pull models
+ollama pull qwen2.5:7b
+ollama pull nomic-embed-text
+
+# 2. Backend dependencies
+cd backend
+pip install -r requirements.txt
+# requirements includes: fastapi, uvicorn, sqlmodel, chromadb, jieba, fugashi, python-dotenv, fsrs
+
+# 3. Parse dictionaries (download raw files first)
+# CC-CEDICT: https://cc-cedict.org/wiki/start
+# JMdict: https://www.edrdg.org/wiki/index.php/JMdict-EDICT_Dictionary_Project
+python ../scripts/parse_cedict.py
+python ../scripts/parse_jmdict.py
+
+# 4. Ingest example sentences into ChromaDB (download Tatoeba corpus or similar)
+python ../scripts/ingest_examples.py
+
+# 5. Run backend
+uvicorn main:app --reload
+
+# 6. Frontend
+cd ../frontend
+npm install
+npm run dev
+```
+
+---
+
+## Build Phases
+
+**Phase 1 — Parser + dictionary** ← start here
+Text input + language selector → tokenize → LLM extracts vocab + grammar → dictionary lookup → display results
+
+**Phase 2 — RAG example sentences**
+Ingest Tatoeba corpus → ChromaDB → retrieve similar example sentences per vocab word
+
+**Phase 3 — Flashcards**
+Save vocab to SQLite → basic card flip UI
+
+**Phase 4 — SRS**
+FSRS scheduling → due-today queue → review ratings → next interval
+
+**Phase 5 — Sentence evaluator**
+Input box per word → LLM grades usage → show correction
+
+**Phase 6 — Polish**
+Progress stats, deck management, UI improvements
+
+---
+
+## What NOT to Do
+
+- Do not call Ollama outside of `backend/llm/client.py`
+- Do not put prompt strings inside API route handlers
+- Do not skip tokenization before passing text to the LLM — the model needs word boundaries to extract vocab accurately
+- Do not embed CC-CEDICT or JMdict into ChromaDB — they are fast JSON lookups and gain nothing from RAG
+- Do not parse LLM JSON without try/except
+- Do not use `localStorage` for flashcard data — SRS state must persist in SQLite
+- Do not add auth until Phase 6 — keep it local-only
